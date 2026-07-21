@@ -5,5 +5,5 @@ all:
         lab-o9-o19c-db-01:
           ansible_host: 192.168.1.16
           ansible_user: nsunke
-          ansible_password: Nithin#0712
+          ansible_password: xxxxxxxxxxxxx
 
