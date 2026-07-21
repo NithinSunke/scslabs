@@ -1,0 +1,71 @@
+---
+- name: Precheck host and database readiness
+  hosts: oracle_hosts
+  become: true
+  become_user: oracle
+
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  tasks:
+    - name: Ensure logs directory exists
+      become: true
+      become_user: root
+      ansible.builtin.file:
+        path: /var/log/oracle-pdb-conversion
+        state: directory
+        owner: oracle
+        group: oinstall
+        mode: '0755'
+
+    - name: Check Oracle home exists
+      ansible.builtin.stat:
+        path: "{{ oracle_home }}"
+      register: oracle_home_stat
+
+    - name: Fail if Oracle home missing
+      ansible.builtin.fail:
+        msg: "Oracle home not found: {{ oracle_home }}"
+      when: not oracle_home_stat.stat.exists
+
+    - name: Show Oracle environment
+      ansible.builtin.shell: |
+        echo "ORACLE_HOME={{ oracle_home }}"
+        echo "ORACLE_SID={{ SOURCE_ORACLE_SID }}"
+        echo "PATH=$PATH"
+      args:
+        executable: /bin/bash
+      register: oracle_env
+      changed_when: false
+
+    - name: Show precheck output
+      ansible.builtin.debug:
+        var: oracle_env.stdout_lines
+
+    - name: Copy precheck.sql to remote host
+      become: true
+      become_user: root
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../sql/precheck.sql"
+        dest: /tmp/precheck.sql
+        mode: "0644"
+
+    - name: Check SQL*Plus connectivity
+      ansible.builtin.shell: |
+        export ORACLE_HOME="{{ oracle_home }}"
+        export ORACLE_SID="{{ SOURCE_ORACLE_SID }}"
+        export PATH="$ORACLE_HOME/bin:$PATH"
+        export LD_LIBRARY_PATH="$ORACLE_HOME/lib:${LD_LIBRARY_PATH:-}"
+        "$ORACLE_HOME/bin/sqlplus" -s / as sysdba @/tmp/precheck.sql
+      args:
+        executable: /bin/bash
+      register: precheck_result
+      changed_when: false
+      failed_when: >
+        precheck_result.rc != 0 or
+        'ORA-' in precheck_result.stdout or
+        'SP2-' in precheck_result.stdout
+
+    - name: Show precheck output
+      ansible.builtin.debug:
+        var: precheck_result.stdout_lines

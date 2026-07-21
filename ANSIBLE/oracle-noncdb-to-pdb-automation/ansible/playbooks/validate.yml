@@ -1,0 +1,52 @@
+---
+- name: Validate converted PDB
+  hosts: oracle_hosts
+  become: true
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  tasks:
+    - name: Ensure reports directory exists
+      become: true
+      become_user: root
+      ansible.builtin.file:
+        path: "/tmp/reports"
+        state: directory
+        mode: '0755'
+
+    - name: copy post_validation.sql to remote host
+      become: true
+      become_user: root
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../sql/post_validation.sql"
+        dest: /tmp/post_validation.sql
+        owner: oracle
+        group: oinstall
+        mode: '0644'
+
+
+    - name: Run post validation SQL
+      become: true
+      become_user: oracle
+      ansible.builtin.shell: |
+        export ORACLE_HOME="{{ oracle_home }}"
+        export ORACLE_SID="{{ TARGET_CDB_SID }}"
+        export PATH="$ORACLE_HOME/bin:$PATH"
+        export LD_LIBRARY_PATH="$ORACLE_HOME/lib:${LD_LIBRARY_PATH:-}"
+        "{{ oracle_home }}/bin/sqlplus" -s / as sysdba @/tmp/post_validation.sql "{{ PDB_NAME }}"
+      args:
+        executable: /bin/bash
+      register: validation_result
+      changed_when: false
+
+    - name: Show validation output
+      ansible.builtin.debug:
+        var: validation_result.stdout_lines
+
+    - name: Save validation report
+      become: true
+      become_user: root
+      ansible.builtin.copy:
+        content: "{{ validation_result.stdout }}\n"
+        dest: "/tmp/reports/{{ inventory_hostname }}-{{ PDB_NAME }}-validation.txt"
+        mode: '0644'

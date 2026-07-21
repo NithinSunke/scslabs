@@ -1,0 +1,8 @@
+oracle_home: /u01/app/oracle/product/19.0.0/dbhome_1
+SOURCE_ORACLE_SID: NCDB
+TARGET_CDB_SID: CDB1
+xml_dir: /mnt/nfs/oracle/pdbxml
+PDB_NAME: NCDB1
+nfs_backup_root: /mnt/nfs/backups/oracle
+xml_file: /mnt/nfs/oracle/pdbxml/{{ PDB_NAME }}.xml
+

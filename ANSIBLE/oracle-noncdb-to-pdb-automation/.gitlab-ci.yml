@@ -1,0 +1,118 @@
+stages:
+  - lint
+  - precheck
+#  - backup
+#  - describe
+  #- compatibility
+  #- plug
+  #- convert
+  #- validate
+  #- rollback
+
+default:
+  tags:
+    - homelab
+
+variables:
+  ANSIBLE_FORCE_COLOR: "true"
+  ANSIBLE_HOST_KEY_CHECKING: "false"
+  ANSIBLE_STDOUT_CALLBACK: "default"
+  ORACLE_SID: "$SOURCE_ORACLE_SID"
+  ORACLE_HOME: "$SOURCE_ORACLE_HOME"
+
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push"
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+
+.default_ansible: &default_ansible
+  before_script:
+    - sudo dnf install -y ansible-core openssh-clients python3-pip python3-setuptools python3-wheel
+    - python3 -m pip install --no-cache-dir passlib
+    - mkdir -p ~/.ssh
+    - chmod 700 ~/.ssh
+    - |
+      if [ -n "${SSH_PRIVATE_KEY:-}" ]; then
+        echo "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_rsa
+        chmod 600 ~/.ssh/id_rsa
+        eval "$(ssh-agent -s)"
+        ssh-add ~/.ssh/id_rsa
+      fi
+  cache:
+    key: ansible
+    paths:
+      - /root/.cache/pip
+
+lint:
+  <<: *default_ansible
+  stage: lint
+  script:
+    - ansible-playbook --syntax-check ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/playbooks/prepare_host.yml
+
+precheck:
+  <<: *default_ansible
+  stage: precheck
+  script:
+    - mkdir -p logs
+    -     - ansible-playbook -i ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/inventory/prod.yml ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/playbooks/prepare_host.yml
+  artifacts:
+    when: always
+    paths:
+      - logs/
+    expire_in: 7 days
+
+#backup:
+#  <<: *default_ansible
+#  stage: backup
+#  script:
+#    - ansible-playbook -i ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/inventory/prod.yml ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/playbooks/backup.yml
+#  artifacts:
+#    when: always
+#    paths:
+#      - logs/
+#    expire_in: 7 days
+
+plugin_describe:
+  <<: *default_ansible
+  stage: describe
+  script:
+    - ansible-playbook -i ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/inventory/prod.yml ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/playbooks/convert.yml --tags describe
+
+#plugin_compatibility:
+#  <<: *default_ansible
+#  stage: compatibility
+#  script:
+#    - ansible-playbook -i ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/inventory/prod.yml ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/playbooks/convert.yml --tags compatibility -e "target_db=${TARGET_DB} source_db=${SOURCE_DB} xml_dir=${XML_DIR}"
+#
+#plugin_create_pdb:
+#  <<: *default_ansible
+#  stage: plug
+#  script:
+#    - ansible-playbook -i ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/inventory/prod.yml ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/playbooks/convert.yml --tags create_pdb -e "target_db=${TARGET_DB} source_db=${SOURCE_DB} xml_dir=${XML_DIR} pdb_name=${PDB_NAME} file_name_convert=${FILE_NAME_CONVERT}"
+#
+#plugin_convert:
+#  <<: *default_ansible
+#  stage: convert
+#  script:
+#    - ansible-playbook -i ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/inventory/prod.yml ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/playbooks/convert.yml --tags noncdb_to_pdb -e "target_db=${TARGET_DB} source_db=${SOURCE_DB} pdb_name=${PDB_NAME} oracle_home=${SOURCE_ORACLE_HOME}"
+#
+#validate:
+#  <<: *default_ansible
+#  stage: validate
+#  script:
+#    - ansible-playbook -i ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/inventory/prod.yml ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/playbooks/validate.yml -e "target_db=${TARGET_DB} pdb_name=${PDB_NAME}"
+#  artifacts:
+#    when: always
+#    paths:
+#      - reports/
+#      - logs/
+#    expire_in: 14 days
+#
+#rollback:
+#  <<: *default_ansible
+#  stage: rollback
+#  when: on_failure
+#  script:
+#    - ansible-playbook -i ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/inventory/prod.yml ANSIBLE/oracle-noncdb-to-pdb-automation/ansible/playbooks/rollback.yml -e "target_db=${TARGET_DB} source_db=${SOURCE_DB} pdb_name=${PDB_NAME} backup_dir=${BACKUP_DIR}"

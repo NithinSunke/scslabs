@@ -1,0 +1,55 @@
+---
+- name: Backup source database
+  hosts: oracle_hosts
+  become: true
+  become_user: oracle
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+  tasks:
+
+    - name: Get todays Date
+      ansible.builtin.set_fact:
+        backup_date: "{{ lookup('pipe', 'date +%Y%m%d') }}"
+
+    - name: Build backup directory
+      ansible.builtin.set_fact:
+        backup_dir: "{{  nfs_backup_root }}/{{ SOURCE_ORACLE_SID }}/{{ backup_date }}"
+
+    - name: Ensure backup directory exists
+      become: true
+      become_user: root
+      ansible.builtin.file:
+        path: "{{ backup_dir }}"
+        state: directory
+        owner: oracle
+        group: oinstall
+        mode: '0777'
+
+    - name: copy backup.sh to remote host
+      become: true
+      become_user: root
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../shell/backup.sh"
+        dest: /tmp/backup.sh
+        owner: oracle
+        group: oinstall
+        mode: '0777'
+
+
+    - name: Run RMAN backup script
+      become: true
+      become_user: oracle
+      ansible.builtin.shell: |
+        export ORACLE_HOME="{{ oracle_home }}"
+        export ORACLE_SID="{{ SOURCE_ORACLE_SID }}"
+        export PATH="{{ oracle_home }}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        export LD_LIBRARY_PATH="{{ oracle_home }}/lib"
+        /bin/bash /tmp/backup.sh "{{ SOURCE_ORACLE_SID }}" "{{ backup_dir }}"
+      args:
+        executable: /bin/bash
+      register: backup_result
+      changed_when: true
+
+    - name: Show backup output
+      ansible.builtin.debug:
+        var: backup_result.stdout_lines

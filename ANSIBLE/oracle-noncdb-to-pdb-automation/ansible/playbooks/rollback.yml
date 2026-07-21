@@ -1,0 +1,19 @@
+---
+- name: Roll back failed conversion
+  hosts: oracle_hosts
+  become: true
+  vars:
+    pdb_name: "{{ pdb_name | default('NCDB1') }}"
+    backup_dir: "{{ backup_dir | default('/u02/backups/oracle') }}"
+  tasks:
+    - name: Run rollback script
+      ansible.builtin.command: >-
+        {{ oracle_home }}/bin/bash shell/rollback.sh {{ source_oracle_sid }} {{ pdb_name }} {{ backup_dir }}
+      args:
+        chdir: "{{ playbook_dir }}/../.."
+      register: rollback_result
+      changed_when: true
+
+    - name: Show rollback output
+      ansible.builtin.debug:
+        var: rollback_result.stdout_lines

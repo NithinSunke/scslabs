@@ -1,0 +1,59 @@
+---
+- name: Finalizing the conversion process
+  hosts: oracle_hosts
+  become: true
+  become_user: oracle
+
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  tasks:
+    - name: Open PDB in normal mode
+      become: true
+      become_user: oracle
+      ansible.builtin.shell: |
+        export ORACLE_HOME="{{ oracle_home }}"
+        export ORACLE_SID="{{ TARGET_CDB_SID }}"
+        export PATH="$ORACLE_HOME/bin:$PATH"
+
+        "$ORACLE_HOME/bin/sqlplus" -s / as sysdba <<EOF
+        alter pluggable database {{ PDB_NAME }} close immediate;
+        alter pluggable database {{ PDB_NAME }} open;
+        exit;
+        EOF
+      args:
+        executable: /bin/bash
+      register: open_pdb_result
+      changed_when: true
+      failed_when: >
+        open_pdb_result.rc != 0 or
+        'ORA-' in open_pdb_result.stdout or
+        'SP2-' in open_pdb_result.stdout
+      tags:
+        - open_pdb
+
+    - name: Show PDB status
+      become: true
+      become_user: oracle
+      ansible.builtin.shell: |
+        export ORACLE_HOME="{{ oracle_home }}"
+        export ORACLE_SID="{{ TARGET_CDB_SID }}"
+        export PATH="$ORACLE_HOME/bin:$PATH"
+
+        "$ORACLE_HOME/bin/sqlplus" -s / as sysdba <<EOF
+        set pages 100
+        show pdbs
+        exit;
+        EOF
+      args:
+        executable: /bin/bash
+      register: pdb_status
+      changed_when: false
+      tags:
+        - open_pdb
+
+    - name: Display PDB status
+      ansible.builtin.debug:
+        var: pdb_status.stdout_lines
+      tags:
+        - open_pdb

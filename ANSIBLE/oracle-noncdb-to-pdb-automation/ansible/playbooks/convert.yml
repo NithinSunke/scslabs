@@ -1,0 +1,301 @@
+---
+- name: Convert non-CDB to PDB using DBMS_PDB plug-in method
+  hosts: oracle_hosts
+  become: true
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yml"
+
+  vars:
+    xml_root_dir: "{{ xml_dir | default('/mnt/nfs/oracle/pdbxml', true) }}"
+    xml_file: "{{ xml_root_dir }}/{{ pdb_name }}.xml"
+
+  tasks:
+    - name: Ensure XML directory exists
+      become: true
+      ansible.builtin.file:
+        path: "{{ xml_root_dir }}"
+        state: directory
+        owner: oracle
+        group: oinstall
+        mode: '0750'
+      tags: [describe]
+
+    - name: copy precheck.sql to remote host
+      become: true
+      become_user: root
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../sql/precheck.sql"
+        dest: /tmp/precheck.sql
+        owner: oracle
+        group: oinstall
+        mode: '0644'
+      tags: [describe]
+
+    - name: Check SQL*Plus connectivity & Run source precheck
+      become: true
+      become_user: oracle
+      ansible.builtin.shell: |
+        export ORACLE_HOME="{{ oracle_home }}"
+        export ORACLE_SID="{{ SOURCE_ORACLE_SID }}"
+        export PATH="$ORACLE_HOME/bin:$PATH"
+        export LD_LIBRARY_PATH="$ORACLE_HOME/lib:${LD_LIBRARY_PATH:-}"
+        "$ORACLE_HOME/bin/sqlplus" -s / as sysdba @/tmp/precheck.sql
+      args:
+        executable: /bin/bash
+      register: precheck_result
+      changed_when: false
+      failed_when: >
+        precheck_result.rc != 0 or
+        'ORA-' in precheck_result.stdout or
+        'SP2-' in precheck_result.stdout
+      tags: [describe]
+
+    - name: Show precheck output
+      ansible.builtin.debug:
+        var: precheck_result.stdout_lines
+      tags: [describe]
+
+    - name: Check whether XML file already exists
+      ansible.builtin.stat:
+        path: "{{ xml_file }}"
+      register: xml_file_stat
+      tags: [describe]
+
+    - name: Archive existing XML file with timestamp
+      become: true
+      become_user: root
+      ansible.builtin.shell: |
+        ts=$(date +%Y%m%d_%H%M%S)
+        mv "{{ xml_file }}" "{{ xml_file }}.${ts}"
+      args:
+        executable: /bin/bash
+      when: xml_file_stat.stat.exists
+      tags: [describe]
+    
+    - name: copy describe.sql to remote host
+      become: true
+      become_user: root
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../sql/describe.sql"
+        dest: /tmp/describe.sql
+        owner: oracle
+        group: oinstall
+        mode: '0644'
+      tags: [describe]
+
+    - name: Generate XML metadata with DBMS_PDB.DESCRIBE on source non-CDB
+      become: true
+      become_user: oracle
+      ansible.builtin.shell: |
+        export ORACLE_HOME="{{ oracle_home }}"
+        export ORACLE_SID="{{ SOURCE_ORACLE_SID }}"
+        export PATH="$ORACLE_HOME/bin:$PATH"
+        export LD_LIBRARY_PATH="$ORACLE_HOME/lib:${LD_LIBRARY_PATH:-}"
+        "$ORACLE_HOME/bin/sqlplus" -s / as sysdba @/tmp/describe.sql "{{ xml_file }}"
+      args:
+        executable: /bin/bash
+      register: describe_result
+      changed_when: true
+      failed_when: >
+        describe_result.rc != 0 or
+        'ORA-' in describe_result.stdout or
+        'SP2-' in describe_result.stdout
+      tags: [describe]
+
+    - name: Show describe output
+      ansible.builtin.debug:
+        var: describe_result.stdout_lines
+      tags: [describe]
+
+    - name: Confirm XML file exists
+      become: true
+      become_user: root
+      ansible.builtin.stat:
+        path: "{{ xml_file }}"
+      register: xml_stat
+      tags: [describe]
+
+    - name: Fail if XML was not created
+      ansible.builtin.fail:
+        msg: "XML descriptor was not created: {{ xml_file }}"
+      when: not xml_stat.stat.exists
+      tags: [describe]
+
+    - name: Show resolved XML path
+      ansible.builtin.debug:
+        msg:
+          - "xml_root_dir={{ xml_root_dir }}"
+          - "xml_file={{ xml_file }}"
+          - "pdb_name={{ PDB_NAME }}"
+      tags: [compatibility]
+
+
+    - name: copy compatibility.sql to remote host
+      become: true
+      become_user: root
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../sql/compatibility.sql"
+        dest: /tmp/compatibility.sql
+        owner: oracle
+        group: oinstall
+        mode: '0644'
+      tags: [compatibility]
+
+    - name: Run plug compatibility check on target CDB
+      become: true
+      become_user: oracle
+      ansible.builtin.shell: |
+        export ORACLE_HOME="{{ oracle_home }}"
+        export ORACLE_SID="{{ TARGET_CDB_SID }}"
+        export PATH="$ORACLE_HOME/bin:$PATH"
+        export LD_LIBRARY_PATH="$ORACLE_HOME/lib:${LD_LIBRARY_PATH:-}"
+        "$ORACLE_HOME/bin/sqlplus" -s / as sysdba @/tmp/compatibility.sql "{{ xml_file }}" "{{ PDB_NAME }}"
+      args:
+        executable: /bin/bash
+      register: compatibility_result
+      changed_when: true
+      failed_when: >
+        compatibility_result.rc != 0 or
+        'ORA-' in compatibility_result.stdout or
+        'SP2-' in compatibility_result.stdout
+      tags: [compatibility]
+
+    - name: Show compatibility output
+      ansible.builtin.debug:
+        var: compatibility_result.stdout_lines
+      tags: [compatibility]
+
+    - name: restart source database in read only
+      become: true
+      become_user: oracle
+      ansible.builtin.shell: |
+        export ORACLE_HOME="{{ oracle_home }}"
+        export ORACLE_SID="{{ SOURCE_ORACLE_SID }}"
+        export PATH="$ORACLE_HOME/bin:$PATH"
+        export LD_LIBRARY_PATH="$ORACLE_HOME/lib:${LD_LIBRARY_PATH:-}"
+
+        "$ORACLE_HOME/bin/sqlplus" -s / as sysdba <<EOF
+        whenever sqlerror exit sql.sqlcode
+        shutdown immediate;
+        startup mount;
+        alter database open read only;
+        exit;
+        EOF
+      args:
+        executable: /bin/bash
+      register: shutdown_result
+      changed_when: true
+      failed_when: >
+        shutdown_result.rc != 0 or
+        'ORA-' in shutdown_result.stdout
+      tags: [source_readonly]
+
+    - name: Show shutdown output
+      ansible.builtin.debug:
+        var: shutdown_result.stdout_lines
+      tags: [source_readonly]
+
+    - name: Generate XML with DBMS_PDB.DESCRIBE
+      become: true
+      become_user: oracle
+      shell: |
+        export ORACLE_HOME="{{ oracle_home }}"
+        export ORACLE_SID="{{ SOURCE_ORACLE_SID }}"
+        export PATH="$ORACLE_HOME/bin:$PATH"
+        export LD_LIBRARY_PATH="$ORACLE_HOME/lib:${LD_LIBRARY_PATH:-}"
+        "$ORACLE_HOME/bin/sqlplus" -s / as sysdba @/tmp/describe.sql "{{ xml_file }}"
+      args:
+        executable: /bin/bash
+      register: describe_result
+      changed_when: true
+      failed_when: >
+        describe_result.rc != 0 or
+        'ORA-' in describe_result.stdout or
+        'SP2-' in describe_result.stdout
+      tags: [source_readonly]
+
+    - name: Shutdown source non-CDB
+      become: true
+      become_user: oracle
+      shell: |
+        export ORACLE_HOME="{{ oracle_home }}"
+        export ORACLE_SID="{{ SOURCE_ORACLE_SID }}"
+        export PATH="$ORACLE_HOME/bin:$PATH"
+        export LD_LIBRARY_PATH="$ORACLE_HOME/lib:${LD_LIBRARY_PATH:-}"
+        "$ORACLE_HOME/bin/sqlplus" -s / as sysdba <<'SQL'
+        shutdown immediate;
+        exit;
+        SQL
+      args:
+        executable: /bin/bash
+      register: shutdown_result
+      changed_when: true
+      failed_when: >
+        shutdown_result.rc != 0 or
+        'ORA-' in shutdown_result.stdout
+      tags: [source_readonly] 
+
+    - name: copy create_pdb.sql to remote host
+      become: true
+      become_user: root
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../sql/create_pdb.sql"
+        dest: /tmp/create_pdb.sql
+        owner: oracle
+        group: oinstall
+        mode: '0644'
+      tags: [create_pdb]
+
+    - name: Create PDB from XML
+      become: true
+      become_user: oracle
+      ansible.builtin.shell: |
+        export ORACLE_HOME="{{ oracle_home }}"
+        export ORACLE_SID="{{ TARGET_CDB_SID }}"
+        export PATH="$ORACLE_HOME/bin:$PATH"
+        export LD_LIBRARY_PATH="$ORACLE_HOME/lib:${LD_LIBRARY_PATH:-}"
+        "{{ oracle_home }}/bin/sqlplus" -s / as sysdba @/tmp/create_pdb.sql "{{ PDB_NAME }}" "{{ xml_file }}"
+      args:
+        executable: /bin/bash
+      register: create_pdb_result
+      changed_when: true
+      failed_when: >
+        create_pdb_result.rc != 0 or
+        'ORA-' in create_pdb_result.stdout or
+        'SP2-' in create_pdb_result.stdout
+      tags: [create_pdb]
+
+    - name: copy noncdb_to_pdb.sql to remote host
+      become: true
+      become_user: root
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../sql/noncdb_to_pdb.sql"
+        dest: /tmp/noncdb_to_pdb.sql
+        owner: oracle
+        group: oinstall
+        mode: '0644'
+      tags: [noncdb_to_pdb]
+
+    - name: Run noncdb_to_pdb.sql
+      become: true
+      become_user: oracle
+      ansible.builtin.shell: |
+        export ORACLE_HOME="{{ oracle_home }}"
+        export ORACLE_SID="{{ TARGET_CDB_SID }}"
+        export PATH="$ORACLE_HOME/bin:$PATH"
+        export LD_LIBRARY_PATH="$ORACLE_HOME/lib:${LD_LIBRARY_PATH:-}"
+        "{{ oracle_home }}/bin/sqlplus" -s / as sysdba @/tmp/noncdb_to_pdb.sql "{{ PDB_NAME }}"
+      args:
+         executable: /bin/bash
+      register: convert_result
+      changed_when: true
+      failed_when: >
+        convert_result.rc != 0 or
+        'ORA-' in convert_result.stdout or
+        'SP2-' in convert_result.stdout
+      tags: [noncdb_to_pdb]
+
+    - name: Show conversion output
+      ansible.builtin.debug:
+        var: convert_result.stdout_lines
+      tags: [noncdb_to_pdb]
